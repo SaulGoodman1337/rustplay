@@ -124,4 +124,4 @@ impl Default for MirrorOptions {
     }
 }
 
-pub use session::{Session, StreamHandle};
+pub use session::{Session, StreamHandle, prefer_ipv4, set_prefer_ipv4};
