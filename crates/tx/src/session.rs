@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustplay_core::identity::{Identity, PairingRecord, PairingStore};
 use rustplay_core::mdns::DiscoveredDevice;
@@ -61,6 +62,32 @@ pub fn pick_address(device: &DiscoveredDevice) -> Result<IpAddr> {
         .ok_or_else(|| Error::protocol("el dispositivo no ha publicado ninguna dirección IP"))
 }
 
+const HOST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+// Discovery on Windows can return only a link-local IPv6 address for a receiver even when it has an
+// IPv4 one. Some receivers (UxPlay) never sync their NTP timing over link-local IPv6 and then drop
+// every mirrored frame, so without an IPv4 address the host name is resolved for one.
+pub async fn resolve_address(device: &DiscoveredDevice) -> Result<IpAddr> {
+    let picked = pick_address(device)?;
+    if picked.is_ipv4() || device.host.is_empty() {
+        return Ok(picked);
+    }
+    let lookup = tokio::net::lookup_host((device.host.as_str(), device.port));
+    match tokio::time::timeout(HOST_LOOKUP_TIMEOUT, lookup).await {
+        Ok(Ok(addrs)) => {
+            let addrs: Vec<SocketAddr> = addrs.collect();
+            if let Some(v4) = addrs.iter().map(SocketAddr::ip).find(IpAddr::is_ipv4) {
+                tracing::info!("«{}» solo publicó {picked}; se usa su dirección IPv4 {v4}", device.host);
+                return Ok(v4);
+            }
+            tracing::debug!(?addrs, "«{}» no tiene dirección IPv4; se usa {picked}", device.host);
+        }
+        Ok(Err(e)) => tracing::debug!("no se pudo resolver «{}»: {e}; se usa {picked}", device.host),
+        Err(_) => tracing::debug!("la resolución de «{}» tardó demasiado; se usa {picked}", device.host),
+    }
+    Ok(picked)
+}
+
 pub fn device_key(device: &DiscoveredDevice, info: &ReceiverInfo) -> String {
     let raw = device
         .device_id()
@@ -95,7 +122,7 @@ impl Session {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<String>>,
     {
-        let peer = SocketAddr::new(pick_address(device)?, device.port);
+        let peer = SocketAddr::new(resolve_address(device).await?, device.port);
         Self::connect_to(peer, device, store, pin, None).await
     }
 
@@ -691,6 +718,27 @@ mod tests {
 
     type Entry = (String, Vec<(String, String)>, Vec<u8>);
     type Log = Arc<StdMutex<Vec<Entry>>>;
+
+    fn device_with(host: &str, addrs: Vec<IpAddr>) -> DiscoveredDevice {
+        DiscoveredDevice {
+            instance: "uxplay".into(),
+            service_type: "_airplay._tcp".into(),
+            host: host.into(),
+            addrs,
+            port: 7000,
+            txt: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv6_only_discovery_falls_back_to_the_hosts_ipv4_address() {
+        let v6_only = device_with("localhost", vec!["::1".parse().unwrap()]);
+        assert_eq!(resolve_address(&v6_only).await.unwrap(), IpAddr::from([127, 0, 0, 1]));
+        let has_v4 = device_with("localhost", vec!["::1".parse().unwrap(), "192.0.2.7".parse().unwrap()]);
+        assert_eq!(resolve_address(&has_v4).await.unwrap(), IpAddr::from([192, 0, 2, 7]));
+        let unresolvable = device_with("does-not-exist.invalid", vec!["fe80::1".parse().unwrap()]);
+        assert_eq!(resolve_address(&unresolvable).await.unwrap(), "fe80::1".parse::<IpAddr>().unwrap());
+    }
 
     fn bplist(entries: Vec<(&str, Value)>) -> Vec<u8> {
         let mut d = Dictionary::new();
