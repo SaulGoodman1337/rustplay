@@ -22,7 +22,6 @@ mod ui;
 mod syscheck;
 mod update;
 mod updater;
-mod virtual_display;
 mod window_icons;
 
 use std::cell::RefCell;

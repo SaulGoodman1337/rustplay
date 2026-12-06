@@ -728,7 +728,6 @@ impl App {
         let remember = self.settings.remember_device;
         let rows = [
             (Id::AutoReconnect, glyph::SYNC, t("settings.auto_reconnect"), t("settings.auto_reconnect_desc"), self.settings.auto_reconnect, true),
-            (Id::VirtualDisplay, glyph::TV, t("settings.virtual_display"), t("settings.virtual_display_desc"), self.settings.virtual_display, true),
             (Id::RememberDevice, glyph::TV, t("settings.remember_device"), t("settings.remember_device_desc"), remember, true),
             (Id::ConnectOnStart, glyph::POWER, t("settings.connect_on_start"), t("settings.connect_on_start_desc"), self.settings.connect_on_start && remember, remember),
         ];
