@@ -1,0 +1,35 @@
+name: Build
+
+# Every push to a branch runs the tests and builds the portable zip, downloadable from the run's
+# «RustPlay-portable» artifact.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Portable zip
+        shell: pwsh
+        run: ./packaging/build-portable.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustPlay-portable
+          path: dist/*.zip
+          if-no-files-found: error
