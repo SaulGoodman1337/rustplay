@@ -303,7 +303,7 @@ fn windows_build() -> String {
 
 // ---------------------------------------------------------------- gathering the facts (Windows)
 
-pub(crate) mod win {
+mod win {
     use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, WAIT_OBJECT_0};
     use windows::Win32::NetworkManagement::IpHelper::{GetExtendedUdpTable, MIB_UDPROW_OWNER_PID, UDP_TABLE_OWNER_PID};
     use windows::Win32::NetworkManagement::WindowsFirewall::{

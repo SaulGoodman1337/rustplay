@@ -71,21 +71,6 @@ struct Window {
 }
 
 fn main() {
-    // Elevated helper started by the "Mirror onto a virtual monitor" setting.
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == virtual_display::INSTALL_ARG) {
-        let code = match args.next() {
-            Some(inf) => match virtual_display::create_device(std::path::Path::new(&inf)) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("{e}");
-                    2
-                }
-            },
-            None => 3,
-        };
-        std::process::exit(code);
-    }
     let preview_dir = preview::dir();
     if preview_dir.is_some() {
         preview::enable();
