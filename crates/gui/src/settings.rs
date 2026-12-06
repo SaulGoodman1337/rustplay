@@ -79,6 +79,8 @@ pub struct Settings {
     pub window_title: String,
     pub window_process: String,
     pub auto_reconnect: bool,
+    // Mirror onto a monitor of the Virtual Display Driver, attached only while mirroring.
+    pub virtual_display: bool,
     pub remember_device: bool,
     pub last_device: String,
     pub connect_on_start: bool,
@@ -153,6 +155,7 @@ impl Default for Settings {
             window_title: String::new(),
             window_process: String::new(),
             auto_reconnect: true,
+            virtual_display: false,
             remember_device: true,
             last_device: String::new(),
             connect_on_start: false,
@@ -314,6 +317,7 @@ impl Settings {
         s.window_title = text("windowTitle").unwrap_or_default();
         s.window_process = text("windowProcess").unwrap_or_default();
         s.auto_reconnect = flag("autoReconnect").unwrap_or(s.auto_reconnect);
+        s.virtual_display = flag("virtualDisplay").unwrap_or(s.virtual_display);
         s.remember_device = flag("rememberDevice").unwrap_or(s.remember_device);
         s.last_device = text("lastDevice").filter(|_| s.remember_device).unwrap_or_default();
         s.connect_on_start = flag("connectOnStart").unwrap_or(s.connect_on_start);
@@ -416,6 +420,7 @@ impl Settings {
         for (k, v) in [
             ("shareWindow", self.share_window),
             ("autoReconnect", self.auto_reconnect),
+            ("virtualDisplay", self.virtual_display),
             ("rememberDevice", self.remember_device),
             ("connectOnStart", self.connect_on_start),
             ("cursor", self.cursor),

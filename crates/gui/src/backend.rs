@@ -27,7 +27,8 @@ pub fn retry_delay(attempt: usize) -> Option<Duration> {
 
 pub enum Command {
     Discover,
-    Mirror { device: Box<DiscoveredDevice>, options: MirrorOptions, reconnect: bool },
+    // `virtual_display`: mirror onto the Virtual Display Driver's monitor instead of `options.monitor`.
+    Mirror { device: Box<DiscoveredDevice>, options: MirrorOptions, reconnect: bool, virtual_display: bool },
     StopMirror,
     Pin(Option<String>),
     StartReceiver(ReceiverConfig),
@@ -184,12 +185,12 @@ async fn run(mut commands: tmpsc::UnboundedReceiver<Command>, sink: Sink) {
                     discovery = Some(tokio::spawn(discover(sink.clone())));
                 }
             }
-            Command::Mirror { device, options, reconnect } => {
+            Command::Mirror { device, options, reconnect, virtual_display } => {
                 if mirror.as_ref().is_some_and(Task::running) {
                     continue;
                 }
                 let (stop, stopped) = oneshot::channel();
-                let handle = tokio::spawn(mirror_task(*device, options, reconnect, stopped, Arc::clone(&pin), sink.clone()));
+                let handle = tokio::spawn(mirror_task(*device, options, reconnect, virtual_display, stopped, Arc::clone(&pin), sink.clone()));
                 mirror = Some(Task { stop: Some(stop), handle, updates: None, remote: None, captures: None });
             }
             Command::StopMirror => {
@@ -328,8 +329,9 @@ async fn rediscover(device: &DiscoveredDevice, sink: &Sink) -> Option<Discovered
 
 async fn mirror_task(
     mut device: DiscoveredDevice,
-    options: MirrorOptions,
+    mut options: MirrorOptions,
     reconnect: bool,
+    virtual_display: bool,
     mut stop: oneshot::Receiver<()>,
     pin: PinSlot,
     sink: Sink,
@@ -344,6 +346,26 @@ async fn mirror_task(
         reconnect
     );
     sink.emit(Event::Connecting { key: key.clone() });
+    // The virtual monitor stays attached for the whole session, reconnections included, and is detached
+    // when this task ends (dropping `_virtual`).
+    let _virtual = if virtual_display {
+        match tokio::task::spawn_blocking(|| crate::virtual_display::attach(1920, 1080)).await {
+            Ok(Ok(display)) => {
+                options.monitor = display.output;
+                Some(display)
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("no se pudo usar el monitor virtual ({e}); se duplica el monitor {}", options.monitor);
+                None
+            }
+            Err(e) => {
+                tracing::warn!("no se pudo preparar el monitor virtual: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let make_ask = {
         let sink = sink.clone();
         let name = name.clone();

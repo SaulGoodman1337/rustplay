@@ -205,6 +205,7 @@ enum Id {
     Expander(Exp),
     CursorToggle,
     AutoReconnect,
+    VirtualDisplay,
     RememberDevice,
     ConnectOnStart,
     RecvFullscreen,
@@ -1342,7 +1343,14 @@ impl App {
                 };
                 self.info = None;
                 self.mirror = Mirror::Connecting { key };
-                self.send(Command::Mirror { device: Box::new(device), options, reconnect: self.settings.auto_reconnect });
+                // Sharing a single window ignores the monitor, so the virtual one is not needed then.
+                let virtual_display = self.settings.virtual_display && !self.settings.share_window;
+                self.send(Command::Mirror {
+                    device: Box::new(device),
+                    options,
+                    reconnect: self.settings.auto_reconnect,
+                    virtual_display,
+                });
             }
             Mirror::Connecting { key: current } | Mirror::Reconnecting { key: current, .. } if *current == key => {
                 self.cancelled = true;
@@ -1558,6 +1566,18 @@ impl App {
             Id::AutoReconnect => {
                 self.settings.auto_reconnect = !self.settings.auto_reconnect;
                 self.settings.save();
+            }
+            Id::VirtualDisplay => {
+                if !self.settings.virtual_display && !crate::virtual_display::installed() {
+                    self.show(
+                        t("settings.virtual_display_missing"),
+                        tf("settings.virtual_display_missing_body", &[("url", &crate::virtual_display::DOWNLOAD_URL)]),
+                    );
+                    crate::links::open(crate::virtual_display::DOWNLOAD_URL);
+                } else {
+                    self.settings.virtual_display = !self.settings.virtual_display;
+                    self.settings.save();
+                }
             }
             Id::RememberDevice => {
                 self.settings.remember_device = !self.settings.remember_device;
