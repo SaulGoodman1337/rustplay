@@ -92,20 +92,35 @@ pub async fn resolve_address(device: &DiscoveredDevice) -> Result<IpAddr> {
     if picked.is_ipv4() || device.host.is_empty() {
         return Ok(picked);
     }
-    let lookup = tokio::net::lookup_host((device.host.as_str(), device.port));
-    match tokio::time::timeout(HOST_LOOKUP_TIMEOUT, lookup).await {
+    match lookup_ipv4(&device.host, device.port).await {
+        Some(v4) => {
+            tracing::info!("«{}» solo publicó {picked}; se usa su dirección IPv4 {v4}", device.host);
+            Ok(v4)
+        }
+        None => Ok(picked),
+    }
+}
+
+// The IPv4 address the system resolver gives for a receiver's host name (`name.local`), if any.
+pub(crate) async fn lookup_ipv4(host: &str, port: u16) -> Option<IpAddr> {
+    match tokio::time::timeout(HOST_LOOKUP_TIMEOUT, tokio::net::lookup_host((host, port))).await {
         Ok(Ok(addrs)) => {
             let addrs: Vec<SocketAddr> = addrs.collect();
-            if let Some(v4) = addrs.iter().map(SocketAddr::ip).find(IpAddr::is_ipv4) {
-                tracing::info!("«{}» solo publicó {picked}; se usa su dirección IPv4 {v4}", device.host);
-                return Ok(v4);
+            let v4 = addrs.iter().map(SocketAddr::ip).find(IpAddr::is_ipv4);
+            if v4.is_none() {
+                tracing::debug!(?addrs, "«{host}» no tiene dirección IPv4");
             }
-            tracing::debug!(?addrs, "«{}» no tiene dirección IPv4; se usa {picked}", device.host);
+            v4
         }
-        Ok(Err(e)) => tracing::debug!("no se pudo resolver «{}»: {e}; se usa {picked}", device.host),
-        Err(_) => tracing::debug!("la resolución de «{}» tardó demasiado; se usa {picked}", device.host),
+        Ok(Err(e)) => {
+            tracing::debug!("no se pudo resolver «{host}»: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("la resolución de «{host}» tardó demasiado");
+            None
+        }
     }
-    Ok(picked)
 }
 
 pub fn device_key(device: &DiscoveredDevice, info: &ReceiverInfo) -> String {
