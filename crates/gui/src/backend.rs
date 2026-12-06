@@ -30,6 +30,8 @@ pub enum Command {
     // `virtual_display`: mirror onto the Virtual Display Driver's monitor instead of `options.monitor`.
     Mirror { device: Box<DiscoveredDevice>, options: MirrorOptions, reconnect: bool, virtual_display: bool },
     StopMirror,
+    // Create the virtual display device if only the driver package is installed (UAC prompt).
+    SetupVirtualDisplay,
     Pin(Option<String>),
     StartReceiver(ReceiverConfig),
     // Options that apply without a restart (everything but the name).
@@ -63,6 +65,7 @@ pub enum Event {
     MirrorEnded { key: String, error: Option<String> },
     // The receiver now announces another address or port (it restarted); the list entry is updated.
     DeviceRefreshed(Box<DiscoveredDevice>),
+    VirtualDisplaySetup(Result<(), crate::virtual_display::SetupError>),
     Receiver(RxEvent),
     ReceiverStopped { error: Option<String> },
 }
@@ -184,6 +187,10 @@ async fn run(mut commands: tmpsc::UnboundedReceiver<Command>, sink: Sink) {
                 if discovery.as_ref().is_none_or(JoinHandle::is_finished) {
                     discovery = Some(tokio::spawn(discover(sink.clone())));
                 }
+            }
+            Command::SetupVirtualDisplay => {
+                let sink = sink.clone();
+                tokio::task::spawn_blocking(move || sink.emit(Event::VirtualDisplaySetup(crate::virtual_display::setup())));
             }
             Command::Mirror { device, options, reconnect, virtual_display } => {
                 if mirror.as_ref().is_some_and(Task::running) {

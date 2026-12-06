@@ -940,6 +940,29 @@ impl App {
                 self.searched = true;
                 self.show(t("error.discovery"), message);
             }
+            Event::VirtualDisplaySetup(result) => {
+                use crate::virtual_display::SetupError;
+                match result {
+                    Ok(()) => {
+                        self.settings.virtual_display = true;
+                        self.settings.save();
+                        self.toast(t("settings.virtual_display_ready"));
+                    }
+                    Err(SetupError::NoDriver) => {
+                        self.show(
+                            t("settings.virtual_display_missing"),
+                            tf("settings.virtual_display_missing_body", &[("url", &crate::virtual_display::DOWNLOAD_URL)]),
+                        );
+                        crate::links::open(crate::virtual_display::DOWNLOAD_URL);
+                    }
+                    Err(SetupError::Declined) => {
+                        self.show(t("settings.virtual_display_failed"), t("settings.virtual_display_declined").to_owned());
+                    }
+                    Err(SetupError::Failed(reason)) => {
+                        self.show(t("settings.virtual_display_failed"), tf("settings.virtual_display_failed_body", &[("reason", &reason)]));
+                    }
+                }
+            }
             Event::DeviceRefreshed(device) => {
                 let key = device_key(&device);
                 if let Some(entry) = self.devices.iter_mut().find(|e| e.key == key) {
@@ -1569,11 +1592,10 @@ impl App {
             }
             Id::VirtualDisplay => {
                 if !self.settings.virtual_display && !crate::virtual_display::installed() {
-                    self.show(
-                        t("settings.virtual_display_missing"),
-                        tf("settings.virtual_display_missing_body", &[("url", &crate::virtual_display::DOWNLOAD_URL)]),
-                    );
-                    crate::links::open(crate::virtual_display::DOWNLOAD_URL);
+                    // Sets the device up if the driver package is there (UAC prompt); the reply arrives
+                    // as Event::VirtualDisplaySetup.
+                    self.toast(t("settings.virtual_display_setting_up"));
+                    self.send(Command::SetupVirtualDisplay);
                 } else {
                     self.settings.virtual_display = !self.settings.virtual_display;
                     self.settings.save();

@@ -3,6 +3,7 @@
 // The driver keeps its monitor available all the time; RustPlay only attaches it to the desktop for the
 // duration of a mirroring session and detaches it afterwards, through the ordinary display settings API
 // (no administrator rights needed). Windows then moves windows back to the real monitors by itself.
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rustplay_core::media::capture::list_monitors;
@@ -59,6 +60,117 @@ fn find() -> Option<Device> {
 
 pub fn installed() -> bool {
     find().is_some()
+}
+
+// ------------------------------------------------------------------ device setup
+//
+// Installing only the driver package (right-click MttVDD.inf → Install, or pnputil) puts the driver in
+// the driver store, but the driver is root-enumerated: without a "Root\MttVDD" device nothing loads and
+// no monitor appears. RustPlay creates that device itself, elevated through a UAC prompt.
+
+pub const INSTALL_ARG: &str = "--install-virtual-display";
+const HARDWARE_ID: &str = "Root\\MttVDD";
+
+#[derive(Debug)]
+pub enum SetupError {
+    // The driver package is not on this PC at all.
+    NoDriver,
+    // The UAC prompt was declined.
+    Declined,
+    Failed(String),
+}
+
+// The driver store copy of the VDD package (C:\Windows\INF\oemNN.inf), if it was installed.
+fn inf_in_store() -> Option<PathBuf> {
+    let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"))?;
+    let needle_utf16: Vec<u8> = "MttVDD".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::read_dir(Path::new(&windows).join("INF"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().starts_with("oem") && n.to_ascii_lowercase().ends_with(".inf"))
+        })
+        .find(|path| {
+            std::fs::read(path).is_ok_and(|bytes| {
+                bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"MttVDD"))
+                    || bytes.windows(needle_utf16.len()).any(|w| w == needle_utf16.as_slice())
+            })
+        })
+}
+
+// Creates the root device and binds the driver to it. Needs administrator rights; called in the elevated
+// child process started by `setup` (`RustPlay.exe --install-virtual-display <inf>`).
+pub fn create_device(inf: &Path) -> Result<(), String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DICD_GENERATE_ID, DIF_REGISTERDEVICE, INSTALLFLAG_FORCE, SP_DEVINFO_DATA, SPDRP_HARDWAREID,
+        SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
+        SetupDiDestroyDeviceInfoList, SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
+    };
+    use windows::core::{GUID, HSTRING};
+
+    // GUID_DEVCLASS_DISPLAY
+    let class = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+    let hardware_id = HSTRING::from(HARDWARE_ID);
+    let inf_path = HSTRING::from(inf.as_os_str());
+    let class_name = HSTRING::from("Display");
+    // REG_MULTI_SZ: the id, then an empty string.
+    let multi_sz: Vec<u8> = HARDWARE_ID
+        .encode_utf16()
+        .chain([0, 0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    // SAFETY: SetupAPI calls on a device information set owned and destroyed here.
+    unsafe {
+        let set = SetupDiCreateDeviceInfoList(Some(&class), None).map_err(|e| format!("SetupDiCreateDeviceInfoList: {e}"))?;
+        let result = (|| {
+            let mut data = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            SetupDiCreateDeviceInfoW(set, &class_name, &class, PCWSTR::null(), None, DICD_GENERATE_ID, Some(&mut data))
+                .map_err(|e| format!("SetupDiCreateDeviceInfo: {e}"))?;
+            SetupDiSetDeviceRegistryPropertyW(set, &mut data, SPDRP_HARDWAREID, Some(&multi_sz))
+                .map_err(|e| format!("SetupDiSetDeviceRegistryProperty: {e}"))?;
+            SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&data))
+                .map_err(|e| format!("DIF_REGISTERDEVICE: {e}"))?;
+            UpdateDriverForPlugAndPlayDevicesW(None, &hardware_id, &inf_path, INSTALLFLAG_FORCE, None)
+                .map_err(|e| format!("UpdateDriverForPlugAndPlayDevices: {e}"))
+        })();
+        let _ = SetupDiDestroyDeviceInfoList(set);
+        result
+    }
+}
+
+// Makes sure the virtual display can be used: when the driver package is installed but its device is
+// missing, creates the device (one UAC prompt) and detaches the monitor it brings up, since RustPlay
+// attaches it only while mirroring.
+pub fn setup() -> Result<(), SetupError> {
+    if installed() {
+        return Ok(());
+    }
+    let inf = inf_in_store().ok_or(SetupError::NoDriver)?;
+    let exe = std::env::current_exe().map_err(|e| SetupError::Failed(e.to_string()))?;
+    tracing::info!("creando el dispositivo del monitor virtual con {}", inf.display());
+    let parameters = format!("{INSTALL_ARG} \"{}\"", inf.display());
+    let code = crate::syscheck::win::run_elevated(&exe.to_string_lossy(), &parameters).map_err(|e| {
+        tracing::warn!("no se pudo ejecutar la instalación elevada: {e}");
+        SetupError::Declined
+    })?;
+    if code != 0 {
+        return Err(SetupError::Failed(format!("código {code}")));
+    }
+    let deadline = Instant::now() + APPEAR_TIMEOUT;
+    while !installed() {
+        if Instant::now() >= deadline {
+            return Err(SetupError::Failed("el dispositivo no apareció".into()));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Some(device) = find().filter(|d| d.attached) {
+        set_mode(&device, 0, 0, POINTL::default());
+    }
+    tracing::info!("monitor virtual instalado");
+    Ok(())
 }
 
 // Stages a mode change for one device and applies every staged change at once.
