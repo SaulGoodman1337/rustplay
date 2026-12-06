@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rustplay_core::identity::{Identity, PairingRecord, PairingStore};
@@ -64,10 +65,29 @@ pub fn pick_address(device: &DiscoveredDevice) -> Result<IpAddr> {
 
 const HOST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
+static PREFER_IPV4: AtomicBool = AtomicBool::new(true);
+
+// With the option on (the default) an IPv4 address is used whenever the receiver has one, looking
+// it up by host name if discovery only reported IPv6. Off, the first discovered address is used.
+pub fn set_prefer_ipv4(prefer: bool) {
+    PREFER_IPV4.store(prefer, Ordering::Release);
+}
+
+pub fn prefer_ipv4() -> bool {
+    PREFER_IPV4.load(Ordering::Acquire)
+}
+
 // Discovery on Windows can return only a link-local IPv6 address for a receiver even when it has an
 // IPv4 one. Some receivers (UxPlay) never sync their NTP timing over link-local IPv6 and then drop
 // every mirrored frame, so without an IPv4 address the host name is resolved for one.
 pub async fn resolve_address(device: &DiscoveredDevice) -> Result<IpAddr> {
+    if !prefer_ipv4() {
+        return device
+            .addrs
+            .first()
+            .copied()
+            .ok_or_else(|| Error::protocol("el dispositivo no ha publicado ninguna dirección IP"));
+    }
     let picked = pick_address(device)?;
     if picked.is_ipv4() || device.host.is_empty() {
         return Ok(picked);
