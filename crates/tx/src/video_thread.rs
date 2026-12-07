@@ -150,7 +150,7 @@ fn run(
     ready: &std_mpsc::Sender<Result<String>>,
     go: &std_mpsc::Receiver<()>,
 ) {
-    let fixed = fixed_pacing();
+    let fixed = fixed_pacing() && params.window.is_none();
     let built = (|| -> Result<(Capturer, H264Encoder)> {
         let gpu = GpuDevice::create()?;
         let source = params.window.map_or(CaptureSource::Monitor(params.monitor), CaptureSource::Window);
@@ -305,8 +305,8 @@ fn capture_loop(
             },
         };
         // DXGI present/mouse timestamp to capture completion; repeated frames are excluded.
-        if let Some(pts) = source_pts {
-            let age = dup.now_100ns().saturating_sub(pts).max(0) as u64 / 10;
+        if let (Some(pts), Some(now)) = (source_pts, dup.desktop_now_100ns()) {
+            let age = now.saturating_sub(pts).max(0) as u64 / 10;
             MirrorStats::add(&shared.stats.capture_age_us, age);
             shared.stats.capture_age_max_us.fetch_max(age, Ordering::Relaxed);
             MirrorStats::add(&shared.stats.capture_age_samples, 1);

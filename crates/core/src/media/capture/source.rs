@@ -48,6 +48,14 @@ impl Capturer {
         }
     }
 
+    /// DXGI clock for desktop capture only; window capture timestamps are not present times.
+    pub fn desktop_now_100ns(&self) -> Option<i64> {
+        match self {
+            Self::Desktop(d) => Some(d.now_100ns()),
+            Self::Window(_) => None,
+        }
+    }
+
     pub fn last_frame(&self) -> Option<CapturedFrame<'_>> {
         match self {
             Self::Desktop(d) => d.last_frame(),
