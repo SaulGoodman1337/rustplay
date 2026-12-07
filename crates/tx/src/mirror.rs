@@ -171,8 +171,15 @@ async fn send_loop<W: AsyncWrite + Unpin>(
                     continue;
                 }
                 skipping = false;
+                let send_start = Instant::now();
+                let age = send_start.saturating_duration_since(unit.capture).as_micros() as u64;
                 match sender.send_unit(&mut unit).await {
                     Ok(sent) => {
+                        let write = send_start.elapsed().as_micros() as u64;
+                        MirrorStats::add(&shared.stats.send_age_us, age);
+                        shared.stats.send_age_max_us.fetch_max(age, Ordering::Relaxed);
+                        MirrorStats::add(&shared.stats.write_us, write);
+                        shared.stats.write_max_us.fetch_max(write, Ordering::Relaxed);
                         MirrorStats::add(&shared.stats.sent, 1);
                         MirrorStats::add(&shared.stats.bytes, sent.bytes as u64);
                         if unit.keyframe {
@@ -226,6 +233,23 @@ fn log_stats(stats: &MirrorStats, last: &mut (Instant, u64, u64, u64)) {
         codificacion_media_us = encode_micros.checked_div(encoded).unwrap_or(0),
         codificacion_max_us = MirrorStats::get(&stats.encode_max_micros),
         "estadísticas de vídeo"
+    );
+    let fresh = MirrorStats::get(&stats.capture_age_samples);
+    tracing::info!(
+        fps = (sent - last.1) as f64 / elapsed,
+        encoded_fps = (encoded - last.3) as f64 / elapsed,
+        fresh_total = fresh,
+        repeated_total = MirrorStats::get(&stats.repeated),
+        dropped_total = MirrorStats::get(&stats.dropped),
+        capture_age_avg_us = MirrorStats::get(&stats.capture_age_us).checked_div(fresh).unwrap_or(0),
+        capture_age_max_us = MirrorStats::get(&stats.capture_age_max_us),
+        encoder_age_avg_us = MirrorStats::get(&stats.encoder_age_us).checked_div(encoded).unwrap_or(0),
+        encoder_age_max_us = MirrorStats::get(&stats.encoder_age_max_us),
+        send_age_avg_us = MirrorStats::get(&stats.send_age_us).checked_div(sent).unwrap_or(0),
+        send_age_max_us = MirrorStats::get(&stats.send_age_max_us),
+        write_avg_us = MirrorStats::get(&stats.write_us).checked_div(sent).unwrap_or(0),
+        write_max_us = MirrorStats::get(&stats.write_max_us),
+        "UxPlay latency stats (session averages)"
     );
     *last = (now, sent, bytes, encoded);
 }

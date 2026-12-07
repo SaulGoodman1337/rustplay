@@ -1,0 +1,30 @@
+name: UxPlay low-latency Windows build
+on:
+  push:
+    branches: [uxplay-lowlatency]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build
+        run: cargo build --locked --release -p rustplay -p rustplay-cli
+      - name: Package portable
+        shell: pwsh
+        run: ./packaging/build-portable.ps1 -SkipBuild
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustPlay-UxPlay-lowlatency-win64
+          path: |
+            dist/*-portable.zip
+            dist/*-portable.zip.sha256
+          if-no-files-found: error

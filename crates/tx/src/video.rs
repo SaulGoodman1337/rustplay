@@ -30,6 +30,15 @@ pub struct MirrorStats {
     pub bytes: AtomicU64,
     pub encode_micros: AtomicU64,
     pub encode_max_micros: AtomicU64,
+    pub capture_age_samples: AtomicU64,
+    pub capture_age_us: AtomicU64,
+    pub capture_age_max_us: AtomicU64,
+    pub encoder_age_us: AtomicU64,
+    pub encoder_age_max_us: AtomicU64,
+    pub send_age_us: AtomicU64,
+    pub send_age_max_us: AtomicU64,
+    pub write_us: AtomicU64,
+    pub write_max_us: AtomicU64,
 }
 
 impl MirrorStats {

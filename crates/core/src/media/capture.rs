@@ -490,7 +490,8 @@ impl DesktopDuplicator {
         }
     }
 
-    fn now_100ns(&self) -> i64 {
+    /// Current QPC time in the same 100 ns units as CapturedFrame::pts.
+    pub fn now_100ns(&self) -> i64 {
         let mut t = 0i64;
         // SAFETY: puntero de salida local.
         let _ = unsafe { QueryPerformanceCounter(&mut t) };

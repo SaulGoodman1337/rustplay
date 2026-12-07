@@ -13,6 +13,17 @@ use crate::video::{MirrorStats, Unit, UnitBuilder};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
+// A/B switch: the experimental branch defaults to deadline-based pacing.
+fn fixed_pacing() -> bool {
+    std::env::var("RUSTPLAY_FIXED_PACING").as_deref() != Ok("0")
+}
+
+// Preserve the absolute cadence during ordinary jitter; never catch up in bursts.
+fn advance_deadline(previous: Instant, interval: Duration, now: Instant) -> Instant {
+    let next = previous + interval;
+    if next <= now { now + interval } else { next }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct VideoParams {
     pub monitor: u32,
@@ -139,11 +150,12 @@ fn run(
     ready: &std_mpsc::Sender<Result<String>>,
     go: &std_mpsc::Receiver<()>,
 ) {
+    let fixed = fixed_pacing();
     let built = (|| -> Result<(Capturer, H264Encoder)> {
         let gpu = GpuDevice::create()?;
         let source = params.window.map_or(CaptureSource::Monitor(params.monitor), CaptureSource::Window);
         let mut dup = Capturer::new(Arc::clone(&gpu), source, params.width, params.height)?;
-        dup.set_max_fps(params.fps);
+        dup.set_max_fps(if fixed { 0 } else { params.fps });
         dup.set_draw_cursor(params.cursor);
         let encoder = H264Encoder::new(
             gpu,
@@ -163,7 +175,8 @@ fn run(
     if go.recv().is_err() {
         return;
     }
-    if let Err(e) = capture_loop(params, shared, &mut dup, &mut encoder, pool, units) {
+    tracing::info!(fixed_pacing = fixed, fps = params.fps, "UxPlay latency test: capture pacing");
+    if let Err(e) = capture_loop(params, shared, &mut dup, &mut encoder, pool, units, fixed) {
         if !shared.stopping() {
             shared.fail(format!("error en la captura o la codificación de vídeo: {e}"));
         }
@@ -252,8 +265,10 @@ fn capture_loop(
     encoder: &mut H264Encoder,
     pool: mpsc::Receiver<Vec<u8>>,
     units: mpsc::Sender<Unit>,
+    fixed: bool,
 ) -> Result<()> {
-    let interval = Duration::from_micros(1_000_000 / u64::from(params.fps.max(1)));
+    let interval = Duration::from_nanos(1_000_000_000 / u64::from(params.fps.max(1)));
+    let mut next_tick = Instant::now();
     let origin = Instant::now();
     let mut feeder = Feeder::new((params.width, params.height), pool, units, origin);
     let mut last_pts = 0i64;
@@ -264,19 +279,38 @@ fn capture_loop(
             feeder.require_idr();
             encoder.request_keyframe();
         }
-        let texture = match dup.next_frame(interval)? {
+        let timeout = if fixed {
+            if let Some(wait) = next_tick.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            if shared.stopping() { break; }
+            next_tick = advance_deadline(next_tick, interval, Instant::now());
+            // Desktop Duplication returns the latest available desktop image.
+            // Do not wait another full frame period after the deadline.
+            Duration::from_millis(1)
+        } else {
+            interval
+        };
+        let (texture, source_pts) = match dup.next_frame(timeout)? {
             Some(frame) => {
                 MirrorStats::add(&shared.stats.captured, 1);
-                frame.nv12.clone()
+                (frame.nv12.clone(), Some(frame.pts))
             }
             None => match dup.last_frame() {
                 Some(frame) => {
                     MirrorStats::add(&shared.stats.repeated, 1);
-                    frame.nv12.clone()
+                    (frame.nv12.clone(), None)
                 }
                 None => continue,
             },
         };
+        // DXGI present/mouse timestamp to capture completion; repeated frames are excluded.
+        if let Some(pts) = source_pts {
+            let age = dup.now_100ns().saturating_sub(pts).max(0) as u64 / 10;
+            MirrorStats::add(&shared.stats.capture_age_us, age);
+            shared.stats.capture_age_max_us.fetch_max(age, Ordering::Relaxed);
+            MirrorStats::add(&shared.stats.capture_age_samples, 1);
+        }
         let captured_at = Instant::now();
         let pts = ((captured_at.saturating_duration_since(origin).as_nanos() / 100) as i64).max(last_pts + 1);
         last_pts = pts;
@@ -288,10 +322,16 @@ fn capture_loop(
         shared.stats.encode_max_micros.fetch_max(micros, Ordering::Relaxed);
         if let Some(frame) = output {
             MirrorStats::add(&shared.stats.encoded, 1);
+            let age = feeder.capture_time(frame.pts).elapsed().as_micros() as u64;
+            MirrorStats::add(&shared.stats.encoder_age_us, age);
+            shared.stats.encoder_age_max_us.fetch_max(age, Ordering::Relaxed);
             fed.push(feeder.feed(frame.data, frame.pts));
         }
         while let Some(frame) = encoder.poll_output()? {
             MirrorStats::add(&shared.stats.encoded, 1);
+            let age = feeder.capture_time(frame.pts).elapsed().as_micros() as u64;
+            MirrorStats::add(&shared.stats.encoder_age_us, age);
+            shared.stats.encoder_age_max_us.fetch_max(age, Ordering::Relaxed);
             fed.push(feeder.feed(frame.data, frame.pts));
         }
         for outcome in fed {
@@ -380,6 +420,14 @@ mod tests {
     fn an_empty_pool_loses_the_frame() {
         let (mut feeder, _pool, _rx) = feeder(0, 4);
         assert_eq!(feeder.feed(&idr(), 1), Fed::Lost);
+    }
+
+    #[test]
+    fn deadline_pacing_keeps_phase_and_skips_overruns() {
+        let start = Instant::now();
+        let period = Duration::from_millis(16);
+        assert_eq!(advance_deadline(start, period, start + Duration::from_millis(2)), start + period);
+        assert_eq!(advance_deadline(start, period, start + Duration::from_millis(40)), start + Duration::from_millis(56));
     }
 
     #[test]
